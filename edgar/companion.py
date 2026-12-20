@@ -62,6 +62,31 @@ class EdgarCompanion:
         self.notes_screen_frame = None
         self.checklist_screen_frame = None
         self.checklist_screen_content = None
+        self.memory_screen_frame = None
+        self.memory_text = None
+        self.memory_save_buttons = None
+        self.scripts_screen_frame = None
+        self.editing_script_index = None
+        self.script_process = None
+        self.active_script_title = None
+        self.active_script_command = None
+        self.script_input_queue = queue.Queue()
+        self.script_output_queue = queue.Queue()
+        self.script_prompt_active = False
+        self.script_flash_job = None
+        self.script_flash_on = False
+        self.chat_tab_button = None
+        self.ui_text = self._read_ui_text()
+        self.developer_mode = tk.BooleanVar(value=False)
+        self._load_developer_settings()
+        self.nlp = None
+        if spacy is not None:
+            try:
+                self.nlp = spacy.blank("en")
+            except Exception:
+                self.nlp = None
+        self.memory = self._read_memory()
+        self._seed_nlp_context()
 
         screen_x = max(0, self.root.winfo_screenwidth() - COMPANION_WIDTH - 20)
         screen_y = max(0, self.root.winfo_screenheight() - 350)
@@ -90,6 +115,19 @@ class EdgarCompanion:
             label="Open Edgar's assistant", command=self.open_chat
         )
         self.always_on_top = tk.BooleanVar(value=True)
+        if DEVELOPER_SETTINGS_FILE.exists():
+            try:
+                developer_settings = json.loads(
+                    DEVELOPER_SETTINGS_FILE.read_text(encoding="utf-8")
+                )
+                if isinstance(developer_settings, dict) and isinstance(
+                    developer_settings.get("always_on_top"), bool
+                ):
+                    self.always_on_top.set(
+                        developer_settings["always_on_top"]
+                    )
+            except (OSError, json.JSONDecodeError, ValueError):
+                pass
         self.context_menu.add_checkbutton(
             label="Always on top",
             variable=self.always_on_top,
@@ -485,7 +523,7 @@ class EdgarCompanion:
         chat_window = tk.Toplevel(self.root)
         self.chat_window = chat_window
         chat_window.title("Edgar's Assistant")
-        chat_window.geometry("520x480")
+        chat_window.geometry(f"{CHAT_WIDTH}x{CHAT_HEIGHT}")
         chat_window.minsize(380, 360)
         chat_window.configure(bg=COLORS["background"])
         chat_window.grid_columnconfigure(0, weight=1)
@@ -549,7 +587,7 @@ class EdgarCompanion:
         return header
 
     def _build_quick_actions(self, parent):
-        quick_actions = tk.Frame(parent, bg=COLORS["background"], padx=12, pady=6)
+        quick_actions = tk.Frame(parent, bg=COLORS["background"], padx=6, pady=3)
         tools_menu = tk.Menu(
             quick_actions,
             tearoff=False,
@@ -625,10 +663,16 @@ class EdgarCompanion:
         tools_menu.add_cascade(label="Files and windows", menu=self.file_menu)
         tools_menu.add_separator()
         tools_menu.add_command(
+            label="Developer settings...",
+            command=self._open_developer_settings,
+            state="normal" if self.developer_mode.get() else "disabled",
+        )
+        tools_menu.add_separator()
+        tools_menu.add_command(
             label="Help and commands",
             command=lambda: self._submit_text("help"),
         )
-        tk.Button(
+        chat_button = tk.Button(
             quick_actions,
             text="Chat",
             command=self._show_chat_screen,
@@ -637,11 +681,13 @@ class EdgarCompanion:
             activebackground=COLORS["panel_light"],
             activeforeground=COLORS["accent"],
             bd=0,
-            padx=12,
-            pady=6,
-            font=("Courier", 9, "bold"),
+            padx=5,
+            pady=3,
+            font=("Courier", 8, "bold"),
             cursor="hand2",
-        ).pack(side="left")
+        )
+        chat_button.pack(side="left")
+        self.chat_tab_button = chat_button
         tk.Button(
             quick_actions,
             text="Tools",
@@ -651,9 +697,9 @@ class EdgarCompanion:
             activebackground=COLORS["panel_light"],
             activeforeground=COLORS["accent"],
             bd=0,
-            padx=12,
-            pady=6,
-            font=("Courier", 9, "bold"),
+            padx=5,
+            pady=3,
+            font=("Courier", 8, "bold"),
             cursor="hand2",
         ).pack(side="left", padx=(6, 0))
         tk.Button(
@@ -665,9 +711,9 @@ class EdgarCompanion:
             activebackground=COLORS["panel_light"],
             activeforeground=COLORS["accent"],
             bd=0,
-            padx=12,
-            pady=6,
-            font=("Courier", 9, "bold"),
+            padx=5,
+            pady=3,
+            font=("Courier", 8, "bold"),
             cursor="hand2",
         ).pack(side="left", padx=(6, 0))
         tk.Button(
@@ -679,9 +725,37 @@ class EdgarCompanion:
             activebackground=COLORS["panel_light"],
             activeforeground=COLORS["accent"],
             bd=0,
-            padx=12,
-            pady=6,
-            font=("Courier", 9, "bold"),
+            padx=5,
+            pady=3,
+            font=("Courier", 8, "bold"),
+            cursor="hand2",
+        ).pack(side="left", padx=(6, 0))
+        tk.Button(
+            quick_actions,
+            text="Memory",
+            command=self._open_memory_screen,
+            bg=COLORS["panel"],
+            fg=COLORS["text"],
+            activebackground=COLORS["panel_light"],
+            activeforeground=COLORS["accent"],
+            bd=0,
+            padx=5,
+            pady=3,
+            font=("Courier", 8, "bold"),
+            cursor="hand2",
+        ).pack(side="left", padx=(6, 0))
+        tk.Button(
+            quick_actions,
+            text="Scripts",
+            command=self._open_scripts_screen,
+            bg=COLORS["panel"],
+            fg=COLORS["text"],
+            activebackground=COLORS["panel_light"],
+            activeforeground=COLORS["accent"],
+            bd=0,
+            padx=5,
+            pady=3,
+            font=("Courier", 8, "bold"),
             cursor="hand2",
         ).pack(side="left", padx=(6, 0))
         return quick_actions
@@ -689,9 +763,1704 @@ class EdgarCompanion:
     def _show_tools_menu(self, button):
         self._open_tools_screen()
 
+    def _read_ui_text(self):
+        if not UI_TEXT_FILE.exists():
+            return {}
+        try:
+            value = json.loads(UI_TEXT_FILE.read_text(encoding="utf-8"))
+            return value if isinstance(value, dict) else {}
+        except (OSError, json.JSONDecodeError, ValueError):
+            return {}
+
+    def _save_ui_text(self):
+        UI_TEXT_FILE.write_text(
+            json.dumps(self.ui_text, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+    def _editable_label(self, parent, key, text, **options):
+        label = tk.Label(parent, text=self.ui_text.get(key, text), **options)
+        label.bind(
+            "<Button-1>",
+            lambda _event, widget=label, item_key=key:
+                self._edit_ui_text_label(widget, item_key),
+        )
+        return label
+
+    def _edit_ui_text_label(self, label, key):
+        if not self.developer_mode.get():
+            return
+        current = label.cget("text")
+        replacement = simpledialog.askstring(
+            "Edit screen text",
+            "Navigation buttons cannot be renamed. Enter text:",
+            initialvalue=current,
+            parent=self.chat_window,
+        )
+        if replacement is None:
+            return
+        replacement = replacement.strip()
+        if not replacement:
+            return
+        label.config(text=replacement)
+        self.ui_text[key] = replacement
+        try:
+            self._save_ui_text()
+        except OSError as error:
+            messagebox.showerror(
+                "Couldn't save screen text",
+                str(error),
+                parent=self.chat_window,
+            )
+
+    def _toggle_developer_mode(self):
+        enabled = bool(self.developer_mode.get())
+        self._save_developer_settings()
+        if hasattr(self, "tools_menu") and self.tools_menu is not None:
+            try:
+                self.tools_menu.entryconfigure(
+                    "Developer settings...",
+                    state="normal" if enabled else "disabled",
+                )
+            except tk.TclError:
+                pass
+        if enabled:
+            self._show_menu_response(
+                "Developer mode enabled. Navigation buttons stay fixed.",
+                "magic",
+            )
+        else:
+            self._show_menu_response(
+                "Developer mode disabled. Memory is read-only.",
+                "curious",
+            )
+        if (
+            self.memory_screen_frame is not None
+            and self.memory_screen_frame.winfo_exists()
+            and self.memory_screen_frame.grid_info()
+        ):
+            self._open_memory_screen()
+
+    def _load_developer_settings(self):
+        settings = {}
+        if DEVELOPER_SETTINGS_FILE.exists():
+            try:
+                loaded = json.loads(
+                    DEVELOPER_SETTINGS_FILE.read_text(encoding="utf-8")
+                )
+                if isinstance(loaded, dict):
+                    settings = loaded
+            except (OSError, json.JSONDecodeError, ValueError):
+                settings = {}
+        for key, value in settings.items():
+            if key == "developer_mode" and isinstance(value, bool):
+                self.developer_mode.set(value)
+            elif key == "colors" and isinstance(value, dict):
+                for color_key, color_value in value.items():
+                    if color_key in COLORS and isinstance(
+                        color_value, str
+                    ) and re.match(r"^#[0-9a-fA-F]{6}$", color_value):
+                        COLORS[color_key] = color_value
+            elif key == "chat_width" and isinstance(value, int):
+                globals()["CHAT_WIDTH"] = max(380, min(1200, value))
+            elif key == "chat_height" and isinstance(value, int):
+                globals()["CHAT_HEIGHT"] = max(360, min(1000, value))
+            elif key == "companion_width" and isinstance(value, int):
+                globals()["COMPANION_WIDTH"] = max(280, min(600, value))
+            elif key == "sprite_size" and isinstance(value, int):
+                globals()["SPRITE_SIZE"] = max(120, min(300, value))
+            elif key in COLORS and isinstance(value, str) and re.match(
+                r"^#[0-9a-fA-F]{6}$", value
+            ):
+                COLORS[key] = value
+
+    def _save_developer_settings(self):
+        settings = {
+            "developer_mode": bool(self.developer_mode.get()),
+            "colors": {
+                key: COLORS[key]
+                for key in ("background", "panel", "panel_light", "accent", "text")
+            },
+            "chat_width": CHAT_WIDTH,
+            "chat_height": CHAT_HEIGHT,
+            "companion_width": COMPANION_WIDTH,
+            "sprite_size": SPRITE_SIZE,
+            "always_on_top": bool(
+                getattr(self, "always_on_top", None)
+                and self.always_on_top.get()
+            ),
+        }
+        try:
+            DEVELOPER_SETTINGS_FILE.write_text(
+                json.dumps(settings, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except OSError as error:
+            messagebox.showerror(
+                "Couldn't save developer settings",
+                str(error),
+                parent=getattr(self, "chat_window", None),
+            )
+
+    def _open_developer_settings(self):
+        if not self.developer_mode.get():
+            self._show_menu_response(
+                "Enable Developer mode from the Memory tab first.",
+                "confused",
+            )
+            return
+        if self.chat_window is None or not self.chat_window.winfo_exists():
+            self.open_chat(preserve_reaction=True)
+
+        window = tk.Toplevel(self.chat_window)
+        window.title("Edgar Developer Settings")
+        window.configure(bg=COLORS["background"])
+        window.geometry("420x520")
+        window.transient(self.chat_window)
+
+        tk.Label(
+            window,
+            text="DEVELOPER SETTINGS",
+            bg=COLORS["background"],
+            fg=COLORS["accent"],
+            font=("Courier", 14, "bold"),
+        ).pack(anchor="w", padx=16, pady=(14, 8))
+        tk.Label(
+            window,
+            text="Edit visual colors and application settings. Navigation labels are locked.",
+            bg=COLORS["background"],
+            fg=COLORS["muted"],
+            font=("Courier", 9),
+            wraplength=380,
+            justify="left",
+        ).pack(anchor="w", padx=16, pady=(0, 10))
+
+        entries = {}
+        for key in ("background", "panel", "panel_light", "accent", "text"):
+            row = tk.Frame(window, bg=COLORS["background"])
+            row.pack(fill="x", padx=16, pady=3)
+            tk.Label(
+                row,
+                text=f"{key.replace('_', ' ').title()}",
+                width=16,
+                anchor="w",
+                bg=COLORS["background"],
+                fg=COLORS["text"],
+                font=("Courier", 9),
+            ).pack(side="left")
+            entry = tk.Entry(
+                row,
+                bg=COLORS["panel_light"],
+                fg=COLORS["text"],
+                insertbackground=COLORS["text"],
+                relief="flat",
+                font=("Courier", 9),
+            )
+            entry.insert(0, COLORS[key])
+            entry.pack(side="left", fill="x", expand=True, ipady=4)
+            entries[key] = entry
+
+        size_entries = {}
+        for key, label, value in (
+            ("chat_width", "Chat width", CHAT_WIDTH),
+            ("chat_height", "Chat height", CHAT_HEIGHT),
+            ("companion_width", "Companion width", COMPANION_WIDTH),
+            ("sprite_size", "Sprite size", SPRITE_SIZE),
+        ):
+            row = tk.Frame(window, bg=COLORS["background"])
+            row.pack(fill="x", padx=16, pady=3)
+            tk.Label(
+                row,
+                text=label,
+                width=16,
+                anchor="w",
+                bg=COLORS["background"],
+                fg=COLORS["text"],
+                font=("Courier", 9),
+            ).pack(side="left")
+            entry = tk.Entry(
+                row,
+                width=8,
+                bg=COLORS["panel_light"],
+                fg=COLORS["text"],
+                insertbackground=COLORS["text"],
+                relief="flat",
+                font=("Courier", 9),
+            )
+            entry.insert(0, str(value))
+            entry.pack(side="left", ipady=4)
+            size_entries[key] = entry
+
+        topmost_var = tk.BooleanVar(
+            value=bool(
+                getattr(self, "always_on_top", None)
+                and self.always_on_top.get()
+            )
+        )
+        tk.Checkbutton(
+            window,
+            text="Keep Edgar and the assistant on top",
+            variable=topmost_var,
+            bg=COLORS["background"],
+            fg=COLORS["text"],
+            selectcolor=COLORS["panel"],
+            activebackground=COLORS["background"],
+            activeforeground=COLORS["accent"],
+            font=("Courier", 9),
+        ).pack(anchor="w", padx=16, pady=(12, 8))
+
+        def save_settings():
+            for key, entry in entries.items():
+                value = entry.get().strip()
+                if re.match(r"^#[0-9a-fA-F]{6}$", value):
+                    COLORS[key] = value
+            limits = {
+                "chat_width": (380, 1200),
+                "chat_height": (360, 1000),
+                "companion_width": (280, 600),
+                "sprite_size": (120, 300),
+            }
+            for key, entry in size_entries.items():
+                try:
+                    value = int(entry.get().strip())
+                except ValueError:
+                    continue
+                minimum, maximum = limits[key]
+                globals()[key.upper()] = max(
+                    minimum, min(maximum, value)
+                )
+            if hasattr(self, "always_on_top"):
+                self.always_on_top.set(topmost_var.get())
+                self._toggle_topmost()
+            self._save_developer_settings()
+            window.destroy()
+            self._show_menu_response(
+                "Developer settings saved. Open screens may need to be reopened.",
+                "happy",
+            )
+
+        tk.Button(
+            window,
+            text="Save settings",
+            command=save_settings,
+            bg=COLORS["accent"],
+            fg=COLORS["background"],
+            activebackground=COLORS["text"],
+            bd=0,
+            padx=12,
+            pady=6,
+            font=("Courier", 9, "bold"),
+        ).pack(anchor="e", padx=16, pady=12)
+
+    def _default_memory(self):
+        nlp_status = "spaCy blank English model" if self.nlp is not None else "keyword fallback"
+        return {
+            "facts": {},
+            "context": [],
+            "commands": {},
+            "conversations": [],
+            "parameters": {
+                "nlp": nlp_status,
+                "context_limit": 100,
+                "conversation_limit": 100,
+                "response_style": "Edgar dry, concise, helpful",
+            },
+        }
+
+    def _read_memory(self):
+        memory = self._default_memory()
+        if not MEMORY_FILE.exists():
+            return memory
+        try:
+            loaded = json.loads(MEMORY_FILE.read_text(encoding="utf-8"))
+            if not isinstance(loaded, dict):
+                raise ValueError("memory file must contain a JSON object")
+            for key in ("facts", "context", "commands", "conversations", "parameters"):
+                if key not in loaded:
+                    loaded[key] = memory[key]
+        except (OSError, json.JSONDecodeError, ValueError):
+            return memory
+        return loaded
+
+    def _save_memory(self, memory=None):
+        if memory is None:
+            memory = self.memory
+        MEMORY_FILE.write_text(
+            json.dumps(memory, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+    def _process_nlp(self, text):
+        if self.nlp is None:
+            normalized = self._normalize_text(text)
+            return {
+                "lemmas": normalized.split(),
+                "tokens": text.split(),
+                "entities": [],
+            }
+        doc = self.nlp(text)
+        return {
+            "lemmas": [token.lemma_.lower() for token in doc if not token.is_punct],
+            "tokens": [token.text for token in doc],
+            "entities": [
+                {"text": ent.text, "label": ent.label_}
+                for ent in getattr(doc, "ents", ())
+            ],
+        }
+
+    def _remember_fact(self, key, value):
+        facts = self.memory.setdefault("facts", {})
+        if not isinstance(facts, dict):
+            facts = {}
+            self.memory["facts"] = facts
+        facts[key] = value
+        self._save_memory()
+
+    def _extract_and_remember(self, text):
+        normalized = text.strip()
+        lowered = normalized.casefold()
+
+        match = re.search(
+            r"\b(?:my\s+)?favorite\s+food\s+(?:is|=)\s*(.+)$",
+            lowered,
+            re.I,
+        )
+        if match:
+            value = normalized[match.start(1):].strip().strip(".!?")
+            if value:
+                self._remember_fact("favorite_food", value)
+                return f"I'll remember that your favorite food is {value}.", "happy"
+
+        match = re.search(r"\b(?:remember\s+that|remember)\s+(.+)$", normalized, re.I)
+        if match:
+            value = match.group(1).strip().strip(".!?")
+            if value:
+                key = re.sub(r"[^a-z0-9]+", "_", value[:40].lower()).strip("_") or "memory"
+                self._remember_fact(key, value)
+                return f"I've added “{value}” to my memory.", "happy"
+
+        return None
+
+    def _record_conversation(self, user_text, assistant_text):
+        processed = self._process_nlp(user_text)
+        conversations = self.memory.setdefault("conversations", [])
+        if not isinstance(conversations, list):
+            conversations = []
+            self.memory["conversations"] = conversations
+        conversations.append({
+            "user": user_text,
+            "assistant": assistant_text,
+            "nlp": processed,
+        })
+        if len(conversations) > 100:
+            del conversations[: len(conversations) - 100]
+        context = self.memory.setdefault("context", [])
+        if not isinstance(context, list):
+            context = []
+            self.memory["context"] = context
+        context.append({
+            "text": user_text,
+            "lemmas": processed["lemmas"][-20:],
+        })
+        if len(context) > 100:
+            del context[: len(context) - 100]
+        try:
+            self._save_memory()
+        except OSError:
+            pass
+
+    def _open_memory_screen(self):
+        if self.chat_window is None or not self.chat_window.winfo_exists():
+            self.open_chat(preserve_reaction=True)
+        for frame in (
+            getattr(self, "tools_screen_frame", None),
+            getattr(self, "notes_screen_frame", None),
+            getattr(self, "checklist_screen_frame", None),
+            getattr(self, "scripts_screen_frame", None),
+        ):
+            if frame is not None and frame.winfo_exists():
+                frame.grid_remove()
+        if self.chat_conversation_frame is not None:
+            self.chat_conversation_frame.grid_remove()
+        if self.chat_input_frame is not None:
+            self.chat_input_frame.grid_remove()
+
+        if self.memory_screen_frame is None or not self.memory_screen_frame.winfo_exists():
+            screen = tk.Frame(
+                self.chat_window, bg=COLORS["background"], padx=12, pady=8
+            )
+            screen.columnconfigure(0, weight=1)
+            screen.rowconfigure(2, weight=1)
+            self.memory_screen_frame = screen
+            self._editable_label(
+                screen,
+                "memory.title",
+                "MEMORY",
+                bg=COLORS["background"],
+                fg=COLORS["accent"],
+                font=("Courier", 14, "bold"),
+            ).grid(row=0, column=0, sticky="w")
+            subtitle = tk.Label(
+                screen,
+                text="",
+                bg=COLORS["background"],
+                fg=COLORS["muted"],
+                font=("Courier", 9),
+            )
+            subtitle.grid(row=1, column=0, sticky="w", pady=(2, 8))
+            toggle_row = tk.Frame(screen, bg=COLORS["background"])
+            toggle_row.grid(row=0, column=1, sticky="e")
+            developer_toggle = tk.Checkbutton(
+                toggle_row,
+                text="Developer mode",
+                variable=self.developer_mode,
+                command=self._toggle_developer_mode,
+                indicatoron=False,
+                selectcolor=COLORS["accent"],
+                bg=COLORS["panel"],
+                fg=COLORS["text"],
+                activebackground=COLORS["panel_light"],
+                activeforeground=COLORS["accent"],
+                bd=0,
+                padx=8,
+                pady=4,
+                font=("Courier", 8, "bold"),
+                cursor="hand2",
+            )
+            developer_toggle.pack()
+            self.memory_developer_toggle = developer_toggle
+            text = tk.Text(
+                screen,
+                wrap="word",
+                bg=COLORS["panel"],
+                fg=COLORS["text"],
+                insertbackground=COLORS["accent"],
+                font=("Courier", 9),
+                padx=10,
+                pady=10,
+                relief="flat",
+            )
+            text.grid(row=2, column=0, sticky="nsew")
+            self.memory_text = text
+            self.memory_subtitle = subtitle
+
+        self.memory_screen_frame.grid(
+            row=2, column=0, sticky="nsew", padx=10, pady=(0, 8)
+        )
+        if self.memory_save_buttons is not None:
+            self.memory_save_buttons.destroy()
+            self.memory_save_buttons = None
+        if self.developer_mode.get():
+            buttons = tk.Frame(
+                self.memory_screen_frame, bg=COLORS["background"]
+            )
+            buttons.grid(row=3, column=0, sticky="e", pady=(8, 0))
+            tk.Button(
+                buttons,
+                text="Save memory",
+                command=self._save_memory_editor,
+                bg=COLORS["accent"],
+                fg=COLORS["background"],
+                bd=0,
+                padx=10,
+                pady=5,
+                font=("Courier", 9, "bold"),
+            ).pack(side="left")
+            tk.Button(
+                buttons,
+                text="Front-end settings",
+                command=self._open_developer_settings,
+                bg=COLORS["panel_light"],
+                fg=COLORS["text"],
+                bd=0,
+                padx=10,
+                pady=5,
+                font=("Courier", 9, "bold"),
+            ).pack(side="left", padx=(6, 0))
+            self.memory_save_buttons = buttons
+        self.memory_text.config(
+            state="normal" if self.developer_mode.get() else "disabled"
+        )
+        self.memory_subtitle.config(
+            text=(
+                "Developer editing enabled: edit facts, commands, context, and conversational responses."
+                if self.developer_mode.get()
+                else "Read-only context processing and NLP parameters."
+            )
+        )
+        if getattr(self, "memory_developer_toggle", None) is not None:
+            self.memory_developer_toggle.config(
+                fg=COLORS["background"] if self.developer_mode.get() else COLORS["text"],
+                bg=COLORS["accent"] if self.developer_mode.get() else COLORS["panel"],
+            )
+        self.memory_text.delete("1.0", "end")
+        self.memory = self._read_memory()
+        self.memory_text.insert(
+            "1.0",
+            self._format_memory_plain(),
+        )
+        self.chat_window.lift()
+
+    def _save_memory_editor(self):
+        if not self.developer_mode.get():
+            return
+        try:
+            memory = self._parse_memory_plain(
+                self.memory_text.get("1.0", "end-1c")
+            )
+            self.memory = memory
+            self._save_memory(memory)
+        except (ValueError, OSError) as error:
+            messagebox.showerror(
+                "Couldn't save memory",
+                str(error),
+                parent=self.chat_window,
+            )
+            return
+        self._show_menu_response("Memory updated.", "happy")
+
+    def _format_memory_plain(self):
+        memory = self.memory
+        lines = ["# FACTS"]
+        facts = memory.get("facts", {})
+        if isinstance(facts, dict):
+            for key, value in facts.items():
+                lines.append(f"{key} = {value}")
+
+        lines.extend(["", "# PARAMETERS"])
+        parameters = memory.get("parameters", {})
+        if isinstance(parameters, dict):
+            for key, value in parameters.items():
+                if isinstance(value, (dict, list)):
+                    continue
+                lines.append(f"{key} = {value}")
+
+        lines.extend(["", "# CONTEXT"])
+        context = memory.get("context", [])
+        if isinstance(context, list):
+            for item in context:
+                if isinstance(item, dict):
+                    text = item.get("text", "")
+                    if text:
+                        lines.append(str(text))
+                elif item:
+                    lines.append(str(item))
+
+        lines.extend(["", "# COMMANDS"])
+        commands = memory.get("commands", {})
+        if isinstance(commands, dict):
+            for title, data in commands.items():
+                if isinstance(data, dict):
+                    response = data.get("response", "")
+                    if response:
+                        lines.append(f"{title} | {response}")
+                    else:
+                        action = data.get("action", "")
+                        lines.append(f"{title} | {action}" if action else str(title))
+                else:
+                    lines.append(f"{title} | {data}")
+
+        lines.extend(["", "# CONVERSATIONS"])
+        conversations = memory.get("conversations", [])
+        if isinstance(conversations, list):
+            for item in conversations[-30:]:
+                if isinstance(item, dict):
+                    user = item.get("user", "")
+                    assistant = item.get("assistant", "")
+                    if user or assistant:
+                        lines.append(f"{user} | {assistant}")
+        return "\n".join(lines)
+
+    def _parse_memory_plain(self, text):
+        memory = self._read_memory()
+        facts = {}
+        parameters = dict(memory.get("parameters", {}))
+        context = []
+        commands = {}
+        conversations = []
+        section = ""
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            if line.startswith("#"):
+                section = line.lstrip("#").strip().upper()
+                continue
+            if section in {"FACTS", "PARAMETERS"}:
+                if "=" not in line:
+                    continue
+                key, value = (part.strip() for part in line.split("=", 1))
+                if not key:
+                    continue
+                if section == "FACTS":
+                    facts[key] = value
+                else:
+                    if value.casefold() in {"true", "false"}:
+                        parameters[key] = value.casefold() == "true"
+                    elif value.isdigit():
+                        parameters[key] = int(value)
+                    else:
+                        parameters[key] = value
+            elif section == "CONTEXT":
+                context.append({"text": line, "lemmas": self._process_nlp(line)["lemmas"][-20:]})
+            elif section == "COMMANDS":
+                if "|" in line:
+                    title, response = (part.strip() for part in line.split("|", 1))
+                    if title:
+                        commands[title] = {
+                            "intent": "developer",
+                            "response": response,
+                        }
+                elif line:
+                    commands[line] = {
+                        "intent": "developer",
+                        "response": "",
+                    }
+            elif section == "CONVERSATIONS":
+                if "|" in line:
+                    user, assistant = (part.strip() for part in line.split("|", 1))
+                    if user or assistant:
+                        conversations.append({
+                            "user": user,
+                            "assistant": assistant,
+                            "nlp": self._process_nlp(user),
+                        })
+        memory["facts"] = facts
+        memory["parameters"] = parameters
+        memory["context"] = context
+        memory["commands"] = commands
+        memory["conversations"] = conversations
+        return memory
+
+    def _seed_nlp_context(self):
+        parameters = self.memory.setdefault("parameters", {})
+        if not isinstance(parameters, dict):
+            parameters = {}
+            self.memory["parameters"] = parameters
+        if parameters.get("corpus_seeded"):
+            return
+
+        commands = self.memory.setdefault("commands", {})
+        if not isinstance(commands, dict):
+            commands = {}
+            self.memory["commands"] = commands
+        for category_name, category in LOCAL_RESPONSES.items():
+            for trigger in category.triggers:
+                commands.setdefault(trigger, {
+                    "intent": category_name,
+                    "mood": category.mood,
+                    "nlp": self._process_nlp(trigger),
+                })
+        for phrase, animation in ANIMATION_COMMANDS.items():
+            commands.setdefault(phrase, {
+                "intent": "animation",
+                "action": animation,
+                "nlp": self._process_nlp(phrase),
+            })
+
+        conversations = self.memory.setdefault("conversations", [])
+        if not isinstance(conversations, list):
+            conversations = []
+            self.memory["conversations"] = conversations
+        for category in LOCAL_RESPONSES.values():
+            for trigger in category.triggers[:2]:
+                reply = category.replies[0]
+                conversations.append({
+                    "user": trigger,
+                    "assistant": reply,
+                    "nlp": self._process_nlp(trigger),
+                    "seeded": True,
+                })
+        if len(conversations) > 100:
+            del conversations[: len(conversations) - 100]
+        parameters["corpus_seeded"] = True
+        parameters["seed_categories"] = len(LOCAL_RESPONSES)
+        parameters["seed_commands"] = len(commands)
+        try:
+            self._save_memory()
+        except OSError:
+            pass
+
+    def _memory_response(self, text):
+        normalized = self._normalize_text(text)
+        if normalized in {"show memory", "open memory", "memory"}:
+            self._open_memory_screen()
+            return (
+                "I opened my memory tab.",
+                "curious",
+            )
+
+        if re.search(
+            r"\b(?:what(?:'s| is)?|tell me)\s+(?:my\s+)?favorite\s+food\b",
+            text,
+            re.I,
+        ):
+            food = self.memory.get("facts", {}).get("favorite_food")
+            if food:
+                return (f"Your favorite food is {food}.", "happy")
+            return (
+                "I don't have your favorite food in memory yet.",
+                "curious",
+            )
+
+        learned = self._extract_and_remember(text)
+        if learned is not None:
+            return learned
+        return None
+
+    def _read_scripts(self):
+        if not SCRIPTS_FILE.exists():
+            return []
+        scripts = json.loads(SCRIPTS_FILE.read_text(encoding="utf-8"))
+        if not isinstance(scripts, list):
+            raise ValueError("the scripts file must contain a list")
+        return scripts
+
+    def _save_scripts(self, scripts):
+        SCRIPTS_FILE.write_text(
+            json.dumps(scripts, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+    def _open_scripts_screen(self):
+        if self.chat_window is None or not self.chat_window.winfo_exists():
+            self.open_chat(preserve_reaction=True)
+        for frame in (
+            getattr(self, "tools_screen_frame", None),
+            getattr(self, "notes_screen_frame", None),
+            getattr(self, "checklist_screen_frame", None),
+            getattr(self, "memory_screen_frame", None),
+        ):
+            if frame is not None and frame.winfo_exists():
+                frame.grid_remove()
+        if self.chat_conversation_frame is not None:
+            self.chat_conversation_frame.grid_remove()
+        if self.chat_input_frame is not None:
+            self.chat_input_frame.grid_remove()
+
+        if self.scripts_screen_frame is None or not self.scripts_screen_frame.winfo_exists():
+            screen = tk.Frame(
+                self.chat_window, bg=COLORS["background"], padx=12, pady=8
+            )
+            screen.columnconfigure(0, weight=1)
+            screen.rowconfigure(3, weight=1)
+            screen.rowconfigure(4, weight=0)
+            self.scripts_screen_frame = screen
+
+            self._editable_label(
+                screen,
+                "scripts.title",
+                "SCRIPTS",
+                bg=COLORS["background"],
+                fg=COLORS["accent"],
+                font=("Courier", 14, "bold"),
+            ).grid(row=0, column=0, sticky="w")
+            tk.Label(
+                screen,
+                text="Developer mode is required to create, edit, or delete scripts. Run is available in every mode.",
+                bg=COLORS["background"],
+                fg=COLORS["muted"],
+                font=("Courier", 9),
+            ).grid(row=1, column=0, sticky="w", pady=(2, 8))
+
+            editor = tk.Frame(screen, bg=COLORS["panel"], padx=8, pady=8)
+            editor.grid(row=4, column=0, sticky="ew")
+            editor.columnconfigure(1, weight=1)
+            self.script_editor = editor
+
+            fields = (
+                ("Title", "script_title"),
+                ("Chat command", "script_command"),
+            )
+            for row, (label, attr) in enumerate(fields):
+                tk.Label(
+                    editor,
+                    text=label,
+                    bg=COLORS["panel"],
+                    fg=COLORS["text"],
+                    font=("Courier", 9),
+                    width=12,
+                    anchor="w",
+                ).grid(row=row, column=0, sticky="w", pady=2)
+                entry = tk.Entry(
+                    editor,
+                    bg=COLORS["panel_light"],
+                    fg=COLORS["text"],
+                    insertbackground=COLORS["text"],
+                    relief="flat",
+                    font=("Courier", 9),
+                )
+                entry.grid(row=row, column=1, sticky="ew", ipady=4, pady=2)
+                setattr(self, attr, entry)
+
+            tk.Label(
+                editor,
+                text="Language",
+                bg=COLORS["panel"],
+                fg=COLORS["text"],
+                font=("Courier", 9),
+                width=12,
+                anchor="w",
+            ).grid(row=2, column=0, sticky="w", pady=2)
+            language = ttk.Combobox(
+                editor,
+                values=(
+                    "Python",
+                    "JavaScript",
+                    "TypeScript",
+                    "PowerShell",
+                    "Batch",
+                    "Shell",
+                    "Ruby",
+                    "Perl",
+                    "PHP",
+                    "Go",
+                    "Rust",
+                    "Java",
+                    "C",
+                    "C++",
+                    "C#",
+                ),
+                state="readonly",
+            )
+            language.set("Python")
+            language.grid(row=2, column=1, sticky="ew", pady=2)
+            self.script_language = language
+
+            tk.Label(
+                editor,
+                text="Script",
+                bg=COLORS["panel"],
+                fg=COLORS["text"],
+                font=("Courier", 9),
+            ).grid(row=3, column=0, sticky="nw", pady=(6, 0))
+            source = tk.Text(
+                editor,
+                height=8,
+                wrap="none",
+                bg=COLORS["panel_light"],
+                fg=COLORS["text"],
+                insertbackground=COLORS["accent"],
+                relief="flat",
+                font=("Courier", 9),
+                padx=8,
+                pady=8,
+            )
+            source.grid(row=3, column=1, sticky="nsew", pady=(6, 0))
+            editor.rowconfigure(3, weight=1)
+            self.script_source = source
+
+            self.script_save_button = tk.Button(
+                editor,
+                text="Save script",
+                command=self._save_script_editor,
+                bg=COLORS["accent"],
+                fg=COLORS["background"],
+                bd=0,
+                padx=10,
+                pady=5,
+                font=("Courier", 9, "bold"),
+            )
+            self.script_save_button.grid(
+                row=4, column=1, sticky="e", pady=(8, 0)
+            )
+
+            list_frame = tk.Frame(screen, bg=COLORS["background"])
+            list_frame.grid(row=3, column=0, sticky="nsew", pady=(8, 0))
+            list_frame.columnconfigure(0, weight=1)
+            list_frame.rowconfigure(0, weight=1)
+            canvas = tk.Canvas(
+                list_frame, bg=COLORS["background"], highlightthickness=0
+            )
+            scrollbar = tk.Scrollbar(
+                list_frame, orient="vertical", command=canvas.yview
+            )
+            canvas.configure(yscrollcommand=scrollbar.set)
+            canvas.grid(row=0, column=0, sticky="nsew")
+            scrollbar.grid(row=0, column=1, sticky="ns")
+            content = tk.Frame(canvas, bg=COLORS["background"])
+            content_window = canvas.create_window(
+                (0, 0), window=content, anchor="nw"
+            )
+            content.bind(
+                "<Configure>",
+                lambda _event: canvas.configure(scrollregion=canvas.bbox("all")),
+            )
+            canvas.bind(
+                "<Configure>",
+                lambda event: canvas.itemconfigure(
+                    content_window, width=event.width
+                ),
+            )
+            self.scripts_screen_content = content
+
+        self.scripts_screen_frame.grid(
+            row=2, column=0, sticky="nsew", padx=10, pady=(0, 8)
+        )
+        editable = self.developer_mode.get()
+        state = "normal" if editable else "disabled"
+        self.script_title.config(state=state)
+        self.script_command.config(state=state)
+        self.script_source.config(state=state)
+        self.script_language.config(state="readonly" if editable else "disabled")
+        self.script_save_button.config(state=state)
+        self._refresh_scripts_screen()
+        self.chat_window.lift()
+
+    def _refresh_scripts_screen(self):
+        content = getattr(self, "scripts_screen_content", None)
+        if content is None or not content.winfo_exists():
+            return
+        for child in content.winfo_children():
+            child.destroy()
+        try:
+            scripts = self._read_scripts()
+        except (OSError, json.JSONDecodeError, ValueError) as error:
+            tk.Label(
+                content,
+                text=f"Couldn't read scripts: {error}",
+                bg=COLORS["background"],
+                fg="orange",
+                font=("Courier", 9),
+            ).pack(anchor="w")
+            return
+        if not scripts:
+            tk.Label(
+                content,
+                text="No saved scripts.",
+                bg=COLORS["background"],
+                fg=COLORS["muted"],
+                font=("Courier", 9),
+            ).pack(anchor="w")
+            return
+        for index, script in enumerate(scripts):
+            card = tk.Frame(content, bg=COLORS["panel"], padx=8, pady=7)
+            card.pack(fill="x", pady=3)
+            title = str(script.get("title", "Untitled"))
+            command = str(script.get("command", ""))
+            language = str(script.get("language", ""))
+            tk.Label(
+                card,
+                text=f"{title}  ·  {language}",
+                bg=COLORS["panel"],
+                fg=COLORS["text"],
+                anchor="w",
+                font=("Courier", 9, "bold"),
+            ).pack(side="left", fill="x", expand=True)
+            tk.Button(
+                card,
+                text="Run",
+                command=lambda i=index: self._run_script_from_card(i),
+                bg=COLORS["accent"],
+                fg=COLORS["background"],
+                bd=0,
+                padx=8,
+                pady=4,
+                font=("Courier", 8, "bold"),
+            ).pack(side="right")
+            tk.Button(
+                card,
+                text="Edit",
+                command=lambda i=index: self._edit_saved_script(i),
+                bg=COLORS["panel"],
+                fg=COLORS["muted"],
+                bd=0,
+                padx=8,
+                pady=4,
+                font=("Courier", 8),
+                state="normal" if self.developer_mode.get() else "disabled",
+            ).pack(side="right")
+            tk.Button(
+                card,
+                text="Delete",
+                command=lambda i=index: self._delete_saved_script(i),
+                bg=COLORS["panel"],
+                fg=COLORS["muted"],
+                bd=0,
+                padx=8,
+                pady=4,
+                font=("Courier", 8),
+                state="normal" if self.developer_mode.get() else "disabled",
+            ).pack(side="right")
+            if command:
+                tk.Label(
+                    card,
+                    text=f"  “edgar run {command}”",
+                    bg=COLORS["panel"],
+                    fg=COLORS["muted"],
+                    font=("Courier", 8),
+                ).pack(side="right")
+
+    def _save_script_editor(self):
+        if not self.developer_mode.get():
+            return
+        title = self.script_title.get().strip()
+        command = self.script_command.get().strip()
+        language = self.script_language.get().strip()
+        source = self.script_source.get("1.0", "end-1c").strip()
+        if not title or not command or not source:
+            messagebox.showerror(
+                "Couldn't save script",
+                "Title, chat command, and script source are required.",
+                parent=self.chat_window,
+            )
+            return
+        normalized_command = self._normalize_text(command)
+        try:
+            scripts = self._read_scripts()
+            updated = {
+                "title": title,
+                "command": normalized_command,
+                "language": language,
+                "source": source,
+            }
+            if (
+                getattr(self, "editing_script_index", None) is not None
+                and 0 <= self.editing_script_index < len(scripts)
+            ):
+                scripts[self.editing_script_index] = updated
+            else:
+                scripts = [
+                    script for script in scripts
+                    if self._normalize_text(str(script.get("command", "")))
+                    != normalized_command
+                ]
+                scripts.append(updated)
+            self._save_scripts(scripts)
+        except (OSError, json.JSONDecodeError, ValueError) as error:
+            messagebox.showerror(
+                "Couldn't save script",
+                str(error),
+                parent=self.chat_window,
+            )
+            return
+        self.script_title.delete(0, "end")
+        self.script_command.delete(0, "end")
+        self.script_source.delete("1.0", "end")
+        self.script_language.set("Python")
+        self.editing_script_index = None
+        self.script_save_button.config(text="Save script")
+        self._refresh_scripts_screen()
+        self._show_menu_response(
+            f"Saved script “{title}”.",
+            "happy",
+        )
+
+    def _edit_saved_script(self, index):
+        if not self.developer_mode.get():
+            return
+        try:
+            scripts = self._read_scripts()
+            if not 0 <= index < len(scripts):
+                return
+            script = scripts[index]
+        except (OSError, json.JSONDecodeError, ValueError) as error:
+            messagebox.showerror(
+                "Couldn't edit script",
+                str(error),
+                parent=self.chat_window,
+            )
+            return
+        self.editing_script_index = index
+        self.script_title.delete(0, "end")
+        self.script_title.insert(0, str(script.get("title", "")))
+        self.script_command.delete(0, "end")
+        self.script_command.insert(0, str(script.get("command", "")))
+        language = str(script.get("language", "Python"))
+        if language not in tuple(self.script_language["values"]):
+            language = "Python"
+        self.script_language.set(language)
+        self.script_source.delete("1.0", "end")
+        self.script_source.insert("1.0", str(script.get("source", "")))
+        self.script_save_button.config(text="Update script")
+        self.script_title.focus_set()
+
+    def _delete_saved_script(self, index):
+        if not self.developer_mode.get():
+            return
+        try:
+            scripts = self._read_scripts()
+            if not 0 <= index < len(scripts):
+                return
+            title = str(scripts[index].get("title", "this script"))
+        except (OSError, json.JSONDecodeError, ValueError) as error:
+            messagebox.showerror(
+                "Couldn't delete script",
+                str(error),
+                parent=self.chat_window,
+            )
+            return
+        if not messagebox.askyesno(
+            "Delete script",
+            f"Delete “{title}”?",
+            parent=self.chat_window,
+        ):
+            return
+        scripts.pop(index)
+        try:
+            self._save_scripts(scripts)
+        except OSError as error:
+            messagebox.showerror(
+                "Couldn't delete script",
+                str(error),
+                parent=self.chat_window,
+            )
+            return
+        if getattr(self, "editing_script_index", None) == index:
+            self.editing_script_index = None
+            self.script_title.delete(0, "end")
+            self.script_command.delete(0, "end")
+            self.script_source.delete("1.0", "end")
+            self.script_save_button.config(text="Save script")
+        self._refresh_scripts_screen()
+
+    def _remove_saved_script(self, index):
+        if not self.developer_mode.get():
+            return
+        try:
+            scripts = self._read_scripts()
+            if 0 <= index < len(scripts):
+                scripts.pop(index)
+                self._save_scripts(scripts)
+        except (OSError, json.JSONDecodeError, ValueError) as error:
+            messagebox.showerror(
+                "Couldn't remove script",
+                str(error),
+                parent=self.chat_window,
+            )
+            return
+        self._refresh_scripts_screen()
+
+    def _run_saved_script(self, index):
+        try:
+            scripts = self._read_scripts()
+            if not 0 <= index < len(scripts):
+                return ("That saved script no longer exists.", "confused")
+            return self._execute_script(scripts[index])
+        except (OSError, json.JSONDecodeError, ValueError) as error:
+            return (f"I couldn't read the script: {error}", "confused")
+
+    def _run_script_from_card(self, index):
+        response = self._run_saved_script(index)
+        if response is not None:
+            reply, mood = response
+            self._show_menu_response(reply, mood)
+
+    def _execute_script(self, script):
+        language = str(script.get("language", "Python"))
+        source = str(script.get("source", ""))
+        if not source.strip():
+            return ("That script is empty.", "confused")
+        existing_process = getattr(self, "script_process", None)
+        if existing_process is not None and existing_process.poll() is None:
+            return ("A script is already running. Submit its input or wait for it to finish.", "confused")
+
+        creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        temp_dir = tempfile.mkdtemp(prefix="edgar-script-")
+        temp_path = None
+        cleanup_paths = []
+        try:
+            def write_temp(name, content):
+                path = Path(temp_dir) / name
+                path.write_text(content, encoding="utf-8")
+                cleanup_paths.append(path)
+                return str(path)
+
+            if language == "Python":
+                temp_path = write_temp("script.py", source)
+                command = [sys.executable, temp_path]
+            elif language == "JavaScript":
+                temp_path = write_temp("script.js", source)
+                command = ["node", temp_path]
+            elif language == "TypeScript":
+                temp_path = write_temp("script.ts", source)
+                command = ["npx", "--yes", "ts-node", temp_path]
+            elif language == "PowerShell":
+                temp_path = write_temp("script.ps1", source)
+                shell = shutil.which("pwsh") or shutil.which("powershell") or shutil.which("powershell.exe")
+                if not shell:
+                    return ("PowerShell isn't installed on this system.", "confused")
+                command = [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", temp_path]
+            elif language == "Batch":
+                temp_path = write_temp("script.bat", source)
+                command = ["cmd.exe", "/d", "/c", temp_path]
+            elif language in {"Shell", "Bash"}:
+                shell = shutil.which("bash") or shutil.which("sh")
+                if not shell:
+                    return ("Bash or sh isn't installed on this system.", "confused")
+                temp_path = write_temp("script.sh", source)
+                command = [shell, temp_path]
+            elif language == "Ruby":
+                temp_path = write_temp("script.rb", source)
+                command = ["ruby", temp_path]
+            elif language == "Perl":
+                temp_path = write_temp("script.pl", source)
+                command = ["perl", temp_path]
+            elif language == "PHP":
+                temp_path = write_temp("script.php", source)
+                command = ["php", temp_path]
+            elif language == "Go":
+                temp_path = write_temp("script.go", source)
+                command = ["go", "run", temp_path]
+            elif language == "Rust":
+                temp_path = write_temp("script.rs", source)
+                binary_path = str(Path(temp_dir) / ("script.exe" if os.name == "nt" else "script"))
+                build = subprocess.run(
+                    ["rustc", temp_path, "-o", binary_path],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    creationflags=creationflags,
+                )
+                if build.stdout:
+                    self._add_message(build.stdout.strip(), is_user=False)
+                if build.stderr:
+                    self._add_message(build.stderr.strip(), is_user=False)
+                if build.returncode:
+                    return (f"Rust compilation failed with exit code {build.returncode}.", "confused")
+                command = [binary_path]
+            elif language == "Java":
+                class_match = re.search(r"\b(?:public\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)", source)
+                class_name = class_match.group(1) if class_match else "EdgarScript"
+                java_path = write_temp(f"{class_name}.java", source)
+                build = subprocess.run(
+                    ["javac", java_path],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    creationflags=creationflags,
+                )
+                if build.stdout:
+                    self._add_message(build.stdout.strip(), is_user=False)
+                if build.stderr:
+                    self._add_message(build.stderr.strip(), is_user=False)
+                if build.returncode:
+                    return (f"Java compilation failed with exit code {build.returncode}.", "confused")
+                command = ["java", "-cp", temp_dir, class_name]
+            elif language in {"C", "C++"}:
+                suffix = ".c" if language == "C" else ".cpp"
+                temp_path = write_temp(f"script{suffix}", source)
+                compiler = shutil.which("clang++" if language == "C++" else "clang")
+                if not compiler:
+                    compiler = shutil.which("g++" if language == "C++" else "gcc")
+                if not compiler:
+                    return (f"No {language} compiler is installed.", "confused")
+                binary_path = str(Path(temp_dir) / ("script.exe" if os.name == "nt" else "script"))
+                build = subprocess.run(
+                    [compiler, temp_path, "-o", binary_path],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    creationflags=creationflags,
+                )
+                if build.stdout:
+                    self._add_message(build.stdout.strip(), is_user=False)
+                if build.stderr:
+                    self._add_message(build.stderr.strip(), is_user=False)
+                if build.returncode:
+                    return (f"{language} compilation failed with exit code {build.returncode}.", "confused")
+                command = [binary_path]
+            elif language == "C#":
+                csproj = write_temp(
+                    "EdgarScript.csproj",
+                    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
+                    "<OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework>"
+                    "</PropertyGroup></Project>",
+                )
+                write_temp("Program.cs", source)
+                command = ["dotnet", "run", "--project", csproj]
+            else:
+                return ("That script language isn't supported.", "confused")
+
+            process = subprocess.Popen(
+                command,
+                cwd=temp_dir,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+                creationflags=creationflags,
+            )
+            self.script_process = process
+            self.script_process_temp_dir = temp_dir
+            self.active_script_title = str(script.get("title", ""))
+            self.active_script_command = str(script.get("command", ""))
+            if self._script_requires_input(source, language):
+                self.script_prompt_active = True
+                self._show_script_prompt()
+            else:
+                self.script_prompt_active = False
+                self.root.after(100, self._poll_script_process)
+            self._start_script_output_readers(process)
+            self._poll_script_process()
+            if self.script_prompt_active:
+                message = (
+                    f"Running “{script.get('title', 'script')}”. "
+                    "This script expects input, so the chat input panel is open."
+                )
+            else:
+                message = f"Running “{script.get('title', 'script')}”."
+            return (message, "curious")
+        except (OSError, subprocess.SubprocessError) as error:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            return (f"I couldn't start the script: {error}", "confused")
+
+    def _script_requires_input(self, source, language):
+        patterns = (
+            r"\binput\s*\(",
+            r"\braw_input\s*\(",
+            r"\breadline\s*\(",
+            r"\bread\s+-r?\b",
+            r"\bRead-Host\b",
+            r"\bConsole\s*\.\s*Read(Line|Key)?",
+            r"\bScanner\s*\(",
+            r"\bcin\s*>>",
+            r"\bscanf\s*\(",
+            r"\bfgets\s*\(",
+            r"\bprompt\s*\(",
+            r"\bgets\s*\(",
+        )
+        return any(re.search(pattern, source, re.IGNORECASE) for pattern in patterns)
+
+    def _show_script_prompt(self):
+        if self.chat_window is None or not self.chat_window.winfo_exists():
+            self.open_chat(preserve_reaction=True)
+        self._show_chat_screen()
+        if hasattr(self, "script_prompt_frame"):
+            self.script_prompt_frame.pack(fill="x", pady=(0, 8))
+            self.script_prompt_label = getattr(
+                self, "script_prompt_label", None
+            )
+            if self.script_prompt_label is not None:
+                self.script_prompt_label.config(
+                    text="Script input: enter the requested value, then choose Submit input"
+                )
+            self.script_prompt_entry.focus_set()
+        self.chat_window.lift()
+        self._start_chat_tab_flash()
+        self.root.after(100, self._poll_script_process)
+
+    def _hide_script_prompt(self):
+        self.script_prompt_active = False
+        if hasattr(self, "script_prompt_frame"):
+            self.script_prompt_frame.pack_forget()
+        self._stop_chat_tab_flash()
+
+    @staticmethod
+    def _close_name_from_text(text):
+        normalized = re.sub(
+            r"^(?:please\s+|edgar\s+|could you\s+|can you\s+)+",
+            "",
+            text.strip(),
+            flags=re.IGNORECASE,
+        )
+        match = re.match(
+            r"^(?:close|end|terminate|quit)\s+(?:the\s+|a\s+)?(.+)$",
+            normalized,
+            flags=re.IGNORECASE,
+        )
+        if match:
+            name = match.group(1).strip().strip("\"'")
+            name = re.sub(
+                r"\s+(?:application|program|script|process|window)\s*$",
+                "",
+                name,
+                flags=re.IGNORECASE,
+            )
+            return name
+        if normalized.casefold() in {"close", "end", "terminate", "quit"}:
+            return ""
+        return None
+
+    def _terminate_script_process(self):
+        process = getattr(self, "script_process", None)
+        if process is None or process.poll() is not None:
+            return False
+        try:
+            if os.name == "nt":
+                subprocess.run(
+                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+            else:
+                process.terminate()
+                process.wait(timeout=2)
+        except (OSError, subprocess.SubprocessError):
+            try:
+                process.terminate()
+            except OSError:
+                pass
+        self.script_process = None
+        temp_dir = getattr(self, "script_process_temp_dir", None)
+        if temp_dir:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        self.script_process_temp_dir = None
+        self.active_script_title = None
+        self.active_script_command = None
+        self._hide_script_prompt()
+        return True
+
+    def _close_named_target(self, name):
+        name = name.strip()
+        if not name:
+            if self._terminate_script_process():
+                return ("Stopped the running script.", "happy")
+            return self._close_current_application()
+
+        if self._names_match(name, getattr(self, "active_script_title", None)):
+            if self._terminate_script_process():
+                return (f"Stopped “{name}”.", "happy")
+        if self._names_match(name, getattr(self, "active_script_command", None)):
+            if self._terminate_script_process():
+                return (f"Stopped “{name}”.", "happy")
+
+        try:
+            scripts = self._read_scripts()
+        except (OSError, json.JSONDecodeError, ValueError):
+            scripts = []
+        for script in scripts:
+            script_title = str(script.get("title", ""))
+            script_command = str(script.get("command", ""))
+            if self._names_match(name, script_title) or self._names_match(name, script_command):
+                if (
+                    getattr(self, "script_process", None) is not None
+                    and getattr(self, "script_process").poll() is None
+                ):
+                    if self._terminate_script_process():
+                        return (f"Stopped script “{script_title or name}”.", "happy")
+                return (f"Script “{script_title or name}” is not currently running.", "curious")
+
+        windows_closed = 0
+        if os.name == "nt":
+            for hwnd, title in self._list_control_windows():
+                if self._names_match(name, title) or name.casefold() in title.casefold():
+                    try:
+                        ctypes.windll.user32.SendMessageW(hwnd, 0x0010, 0, 0)
+                        windows_closed += 1
+                    except (AttributeError, OSError):
+                        pass
+
+        programs_closed = self._close_matching_programs(name)
+        if windows_closed or programs_closed:
+            subject = name
+            return (f"Closed “{subject}”.", "happy")
+        return (f"I couldn't find a running program or script named “{name}”.", "confused")
+
+    @staticmethod
+    def _names_match(requested, candidate):
+        if not requested or not candidate:
+            return False
+        clean_requested = re.sub(r"[^a-z0-9]+", " ", requested.casefold()).strip()
+        clean_candidate = re.sub(r"[^a-z0-9]+", " ", candidate.casefold()).strip()
+        clean_candidate = re.sub(r"\bexe$", "", clean_candidate).strip()
+        return clean_requested in {clean_candidate} or clean_requested == clean_candidate
+
+    def _close_matching_programs(self, name):
+        if os.name != "nt":
+            return 0
+        try:
+            completed = subprocess.run(
+                ["tasklist", "/FO", "CSV", "/NH"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return 0
+        wanted = re.sub(r"\.exe$", "", name.casefold()).strip()
+        wanted_aliases = {
+            wanted,
+            re.sub(r"\b(?:google|microsoft)\s+", "", wanted).strip(),
+        } - {""}
+        closed = 0
+        try:
+            rows = csv.reader(io.StringIO(completed.stdout or ""))
+            for row in rows:
+                if len(row) < 2:
+                    continue
+                process_name = row[0].strip()
+                pid = row[1].strip()
+                if str(os.getpid()) == pid:
+                    continue
+                base_name = re.sub(r"\.exe$", "", process_name.casefold()).strip()
+                process_aliases = {
+                    base_name,
+                    re.sub(r"\b(?:google|microsoft)\s+", "", base_name).strip(),
+                } - {""}
+                if not (
+                    wanted_aliases & process_aliases
+                    or wanted in base_name
+                    or base_name in wanted
+                ):
+                    continue
+                try:
+                    subprocess.run(
+                        ["taskkill", "/PID", pid, "/T", "/F"],
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                    )
+                    closed += 1
+                except (OSError, subprocess.SubprocessError):
+                    pass
+        except csv.Error:
+            return closed
+        return closed
+
+    def _start_chat_tab_flash(self):
+        self._stop_chat_tab_flash()
+        self.script_flash_on = False
+
+        def flash():
+            if not self.script_prompt_active:
+                return
+            if self.chat_tab_button is not None:
+                self.chat_tab_button.config(
+                    bg=COLORS["accent"] if not self.script_flash_on else COLORS["panel"],
+                    fg=COLORS["background"] if not self.script_flash_on else COLORS["text"],
+                )
+            self.script_flash_on = not self.script_flash_on
+            self.script_flash_job = self.root.after(500, flash)
+
+        flash()
+
+    def _stop_chat_tab_flash(self):
+        if self.script_flash_job is not None:
+            try:
+                self.root.after_cancel(self.script_flash_job)
+            except tk.TclError:
+                pass
+            self.script_flash_job = None
+        if self.chat_tab_button is not None:
+            self.chat_tab_button.config(
+                bg=COLORS["panel"],
+                fg=COLORS["text"],
+            )
+
+    def _submit_script_input(self):
+        if self.script_process is None or self.script_process.poll() is not None:
+            self._hide_script_prompt()
+            return
+        value = self.script_prompt_entry.get()
+        self.script_prompt_entry.delete(0, "end")
+        try:
+            self.script_process.stdin.write(value + "\n")
+            self.script_process.stdin.flush()
+        except (BrokenPipeError, OSError, ValueError) as error:
+            self._add_message(
+                f"The script stopped accepting input: {error}",
+                is_user=False,
+            )
+            self._hide_script_prompt()
+            return
+        self._add_message(value, is_user=True)
+        self.script_prompt_entry.focus_set()
+
+    def _start_script_output_readers(self, process):
+        def read_stream(stream):
+            try:
+                for line in iter(stream.readline, ""):
+                    if line:
+                        self.script_output_queue.put(line)
+            except (OSError, ValueError):
+                pass
+
+        threading.Thread(
+            target=read_stream,
+            args=(process.stdout,),
+            daemon=True,
+        ).start()
+        threading.Thread(
+            target=read_stream,
+            args=(process.stderr,),
+            daemon=True,
+        ).start()
+
+    def _poll_script_process(self):
+        changed = False
+        while True:
+            try:
+                line = self.script_output_queue.get_nowait()
+            except queue.Empty:
+                break
+            line = line.rstrip("\n")
+            if line:
+                self._add_message(line, is_user=False)
+                changed = True
+        process = self.script_process
+        if process is not None and process.poll() is not None:
+            if changed:
+                self._add_message(
+                    f"Script finished with exit code {process.returncode}.",
+                    is_user=False,
+                )
+            else:
+                self._add_message(
+                    f"Script finished with exit code {process.returncode}.",
+                    is_user=False,
+                )
+            temp_dir = getattr(self, "script_process_temp_dir", None)
+            if temp_dir:
+                shutil.rmtree(temp_dir, ignore_errors=True)
+            self.script_process = None
+            self.script_process_temp_dir = None
+            self.active_script_title = None
+            self.active_script_command = None
+            self._hide_script_prompt()
+            return
+        if process is not None:
+            self.root.after(100, self._poll_script_process)
+
+    def _respond_to_script_command(self, text):
+        normalized = self._normalize_text(text)
+        if normalized in {"open scripts", "show scripts", "scripts"}:
+            self._open_scripts_screen()
+            return ("I opened the Scripts tab.", "curious")
+        try:
+            scripts = self._read_scripts()
+        except (OSError, json.JSONDecodeError, ValueError):
+            return None
+        for script in scripts:
+            command = self._normalize_text(str(script.get("command", "")))
+            title = self._normalize_text(str(script.get("title", "")))
+            if not command and not title:
+                continue
+            aliases = {
+                command,
+                title,
+            } - {""}
+            matched = False
+            for alias in aliases:
+                alias_forms = {
+                    f"edgar run {alias}",
+                    f"run script {alias}",
+                    f"edgar execute {alias}",
+                    f"execute script {alias}",
+                    f"run {alias}",
+                    alias,
+                    f"edgar {alias}",
+                }
+                if normalized in alias_forms:
+                    matched = True
+                    break
+            if not matched:
+                continue
+            return self._execute_script(script)
+        return None
+
     def _open_tools_screen(self):
         if self.chat_window is None or not self.chat_window.winfo_exists():
             self.open_chat(preserve_reaction=True)
+        if self.memory_screen_frame is not None:
+            self.memory_screen_frame.grid_remove()
+        if self.scripts_screen_frame is not None:
+            self.scripts_screen_frame.grid_remove()
         if self.notes_screen_frame is not None and self.notes_screen_frame.winfo_exists():
             self.notes_screen_frame.grid_remove()
         if self.checklist_screen_frame is not None and self.checklist_screen_frame.winfo_exists():
@@ -712,9 +2481,10 @@ class EdgarCompanion:
         screen.columnconfigure(0, weight=1)
         screen.rowconfigure(3, weight=1)
 
-        tk.Label(
+        self._editable_label(
             screen,
-            text="TOOLS",
+            "tools.title",
+            "TOOLS",
             bg=COLORS["background"],
             fg=COLORS["accent"],
             font=("Courier", 16, "bold"),
@@ -737,9 +2507,10 @@ class EdgarCompanion:
         )
         drop.grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 10))
         drop.columnconfigure(0, weight=1)
-        tk.Label(
+        self._editable_label(
             drop,
-            text="ADD A PROGRAM OR FILE",
+            "tools.add_program",
+            "ADD A PROGRAM OR FILE",
             bg=COLORS["panel_light"],
             fg=COLORS["text"],
             font=("Courier", 10, "bold"),
@@ -802,7 +2573,10 @@ class EdgarCompanion:
     def _show_chat_screen(self):
         if self.chat_window is None or not self.chat_window.winfo_exists():
             self.open_chat(preserve_reaction=True)
-            return
+        if self.memory_screen_frame is not None:
+            self.memory_screen_frame.grid_remove()
+        if self.scripts_screen_frame is not None:
+            self.scripts_screen_frame.grid_remove()
         if self.tools_screen_frame is not None:
             self.tools_screen_frame.grid_remove()
         if self.checklist_screen_frame is not None:
@@ -820,6 +2594,10 @@ class EdgarCompanion:
     def _open_notes_screen(self):
         if self.chat_window is None or not self.chat_window.winfo_exists():
             self.open_chat(preserve_reaction=True)
+        if self.memory_screen_frame is not None:
+            self.memory_screen_frame.grid_remove()
+        if self.scripts_screen_frame is not None:
+            self.scripts_screen_frame.grid_remove()
         if self.tools_screen_frame is not None:
             self.tools_screen_frame.grid_remove()
         if self.checklist_screen_frame is not None:
@@ -836,9 +2614,10 @@ class EdgarCompanion:
             self.notes_screen_frame = screen
             screen.columnconfigure(0, weight=1)
             screen.rowconfigure(2, weight=1)
-            tk.Label(
+            self._editable_label(
                 screen,
-                text="NOTEPAD",
+                "notes.title",
+                "NOTEPAD",
                 bg=COLORS["background"],
                 fg=COLORS["accent"],
                 font=("Courier", 14, "bold"),
@@ -954,6 +2733,10 @@ class EdgarCompanion:
     def _open_checklist_screen(self):
         if self.chat_window is None or not self.chat_window.winfo_exists():
             self.open_chat(preserve_reaction=True)
+        if self.memory_screen_frame is not None:
+            self.memory_screen_frame.grid_remove()
+        if self.scripts_screen_frame is not None:
+            self.scripts_screen_frame.grid_remove()
         if self.tools_screen_frame is not None:
             self.tools_screen_frame.grid_remove()
         if self.notes_screen_frame is not None:
@@ -974,9 +2757,10 @@ class EdgarCompanion:
             screen.columnconfigure(0, weight=1)
             screen.rowconfigure(3, weight=1)
 
-            tk.Label(
+            self._editable_label(
                 screen,
-                text="CHECKLIST",
+                "checklist.title",
+                "CHECKLIST",
                 bg=COLORS["background"],
                 fg=COLORS["accent"],
                 font=("Courier", 14, "bold"),
@@ -1220,9 +3004,10 @@ class EdgarCompanion:
         for child in content.winfo_children():
             child.destroy()
 
-        tk.Label(
+        self._editable_label(
             content,
-            text="BUILT-IN",
+            "tools.builtin",
+            "BUILT-IN",
             bg=COLORS["background"],
             fg=COLORS["muted"],
             font=("Courier", 9, "bold"),
@@ -1239,9 +3024,10 @@ class EdgarCompanion:
         ):
             self._add_tool_card(content, label, command, can_remove=False)
 
-        tk.Label(
+        self._editable_label(
             content,
-            text="MY TOOLS",
+            "tools.my_tools",
+            "MY TOOLS",
             bg=COLORS["background"],
             fg=COLORS["muted"],
             font=("Courier", 9, "bold"),
@@ -1315,6 +3101,8 @@ class EdgarCompanion:
             self._prompt_web_search()
         elif action == "open checklist":
             self._open_checklist_screen()
+        elif action == "open scripts":
+            self._open_scripts_screen()
         else:
             self._submit_text(action)
 
@@ -1955,6 +3743,55 @@ class EdgarCompanion:
     def _build_chat_input(self, parent):
         input_area = tk.Frame(parent, bg=COLORS["panel"], padx=12, pady=10)
         input_area.grid_columnconfigure(0, weight=1)
+        script_prompt = tk.Frame(
+            input_area,
+            bg=COLORS["assistant_bubble"],
+            padx=8,
+            pady=8,
+            highlightthickness=1,
+            highlightbackground=COLORS["accent"],
+        )
+        script_prompt.pack(fill="x", pady=(0, 8))
+        script_prompt.pack_forget()
+        script_prompt_label = tk.Label(
+            script_prompt,
+            text="Script input",
+            bg=COLORS["assistant_bubble"],
+            fg=COLORS["accent"],
+            font=("Courier", 8, "bold"),
+            anchor="w",
+        )
+        script_prompt_label.pack(fill="x")
+        self.script_prompt_label = script_prompt_label
+        script_prompt_entry = tk.Entry(
+            script_prompt,
+            bg=COLORS["panel_light"],
+            fg=COLORS["text"],
+            insertbackground=COLORS["text"],
+            relief="flat",
+            font=("Courier", 10),
+        )
+        script_prompt_entry.pack(fill="x", pady=(6, 0), ipady=6)
+        script_prompt_entry.bind(
+            "<Return>",
+            lambda _event: self._submit_script_input(),
+        )
+        script_prompt_send = tk.Button(
+            script_prompt,
+            text="Submit input",
+            command=self._submit_script_input,
+            bg=COLORS["accent"],
+            fg=COLORS["background"],
+            bd=0,
+            padx=8,
+            pady=4,
+            font=("Courier", 8, "bold"),
+            cursor="hand2",
+        )
+        script_prompt_send.pack(anchor="e", pady=(6, 0))
+        self.script_prompt_frame = script_prompt
+        self.script_prompt_entry = script_prompt_entry
+        self.script_prompt_send = script_prompt_send
         input_row = tk.Frame(input_area, bg=COLORS["panel"])
         input_row.pack(fill="x")
         self.message_entry = tk.Entry(
@@ -2387,6 +4224,76 @@ class EdgarCompanion:
         if entry is not None:
             entry.delete(0, "end")
         self._add_message(text, is_user=True)
+        normalized_submit = self._normalize_text(text)
+        generic_close = normalized_submit in {
+            "close file",
+            "close the file",
+            "close document",
+            "close the document",
+            "close this document",
+            "close window",
+            "close the window",
+            "close current window",
+            "close the current window",
+            "close application",
+            "close the application",
+            "close current application",
+            "close the current application",
+            "quit application",
+            "quit the application",
+        }
+        close_name = None if generic_close else self._close_name_from_text(text)
+        if close_name is not None:
+            reply, mood = self._close_named_target(close_name)
+            self._add_message(reply, is_user=False)
+            self._set_bubble(reply)
+            self._react(mood)
+            self._record_conversation(text, reply)
+            return
+        if text.casefold() in {"cancel script", "stop script"} and self.script_process is not None:
+            try:
+                self.script_process.terminate()
+                self.script_process.wait(timeout=2)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            self.script_process = None
+            self.active_script_title = None
+            self.active_script_command = None
+            self._hide_script_prompt()
+            self._add_message("Script stopped.", is_user=False)
+            return
+        if (
+            self.script_process is not None
+            and self.script_process.poll() is None
+            and text.casefold() not in {"cancel script", "stop script"}
+        ):
+            try:
+                self.script_process.stdin.write(text + "\n")
+                self.script_process.stdin.flush()
+                return
+            except (BrokenPipeError, OSError, ValueError) as error:
+                self._add_message(
+                    f"The script stopped accepting input: {error}",
+                    is_user=False,
+                )
+                self._hide_script_prompt()
+                return
+        memory_result = self._memory_response(text)
+        if memory_result is not None:
+            reply, mood = memory_result
+            self._add_message(reply, is_user=False)
+            self._set_bubble(reply)
+            self._react(mood)
+            self._record_conversation(text, reply)
+            return
+        script_response = self._respond_to_script_command(text)
+        if script_response is not None:
+            reply, mood = script_response
+            self._add_message(reply, is_user=False)
+            self._set_bubble(reply)
+            self._react(mood)
+            self._record_conversation(text, reply)
+            return
         window_response = self._respond_to_window_command(text)
         if window_response is not None:
             self._add_message(window_response[0], is_user=False)
@@ -2490,6 +4397,7 @@ class EdgarCompanion:
 
         reply, mood = self._respond(text)
         self._add_message(reply, is_user=False)
+        self._record_conversation(text, reply)
         if not self.search_in_progress:
             if self._normalize_text(text) not in HELP_COMMANDS:
                 self._set_bubble(reply)
@@ -3214,6 +5122,9 @@ class EdgarCompanion:
             "quit the application",
         }:
             return self._close_current_application()
+        close_name = self._close_name_from_text(text)
+        if close_name is not None:
+            return self._close_named_target(close_name)
         return None
 
     # Assistant command responses: help, files, time, and date
@@ -3591,6 +5502,9 @@ class EdgarCompanion:
         self.search_in_progress = False
         self.search_generation += 1
         self.active_search = None
+        process = getattr(self, "script_process", None)
+        if process is not None and process.poll() is None:
+            process.terminate()
         for attribute in (
             "idle_text_job",
             "search_progress_job",

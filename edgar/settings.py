@@ -8,6 +8,10 @@ SPRITE_DIR = APP_DIR / "RAVEN_SPRITES"
 
 NOTES_FILE = Path.home() / ".edgar_companion_notes.json"
 CHECKLIST_FILE = Path.home() / ".edgar_companion_checklist.json"
+MEMORY_FILE = Path.home() / ".edgar_companion_memory.json"
+DEVELOPER_SETTINGS_FILE = Path.home() / ".edgar_companion_developer.json"
+SCRIPTS_FILE = Path.home() / ".edgar_companion_scripts.json"
+UI_TEXT_FILE = Path.home() / ".edgar_companion_ui_text.json"
 CUSTOM_TOOLS_FILE = Path.home() / ".edgar_companion_tools.json"
 INDEX_DATABASE = Path.home() / ".edgar_companion_search.sqlite3"
 SEARCH_PAGE_SIZE = 200
@@ -42,6 +46,8 @@ TRANSPARENT_COLOR = "#ff00ff"
 COMPANION_WIDTH = 340
 TEXT_WIDTH = 292
 SPRITE_SIZE = 190
+CHAT_WIDTH = 520
+CHAT_HEIGHT = 480
 
 # UI theme
 COLORS = {

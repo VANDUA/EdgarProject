@@ -223,6 +223,128 @@ LOCAL_RESPONSES = {
         ),
         mood="think",
     ),
+    "small_talk": LocalResponseCategory(
+        triggers=(
+            "what are you doing",
+            "what is going on",
+            "hows it going",
+            "how is everything",
+            "nice to meet you",
+        ),
+        replies=(
+            "Keeping watch over the desktop and waiting for a useful question.",
+            "All is reasonably contained. The desktop is in roughly the shape I left it.",
+            "Nothing dramatic. Which is usually a good sign.",
+        ),
+        mood="curious",
+    ),
+    "questions": LocalResponseCategory(
+        triggers=(
+            "what do you think",
+            "can i ask you something",
+            "can you help",
+            "do you understand",
+        ),
+        replies=(
+            "I can help with local tasks, conversation, notes, and memory.",
+            "Ask away. If I don't understand, I'll say so without pretending.",
+            "I understand the commands this app knows, and I learn from the context you give me.",
+        ),
+        mood="think",
+    ),
+    "memory_prompts": LocalResponseCategory(
+        triggers=(
+            "do you remember",
+            "what do you remember",
+            "my memory",
+            "show my memory",
+        ),
+        replies=(
+            "I keep remembered facts and recent context in my Memory tab.",
+            "Open Memory to inspect what I've retained. Developer mode unlocks editing.",
+        ),
+        mood="curious",
+    ),
+    "focus": LocalResponseCategory(
+        triggers=(
+            "stay focused",
+            "i need to focus",
+            "help me concentrate",
+            "distracted",
+            "procrastinating",
+        ),
+        replies=(
+            "Choose the smallest next action, set a timer, and ignore everything else for ten minutes.",
+            "Try one timer, one task, and no extra tabs. Ambitious, but effective.",
+            "Put the first step on the checklist. Starting is usually the hard part.",
+        ),
+        mood="think",
+    ),
+    "breaks": LocalResponseCategory(
+        triggers=(
+            "take a break",
+            "i need a break",
+            "rest",
+            "stretch reminder",
+        ),
+        replies=(
+            "A break is a tool, not a failure. Stand up, breathe, and come back.",
+            "Stretch, drink some water, and give your eyes a distant view.",
+            "I'll wait here while you take a few minutes.",
+        ),
+        mood="happy",
+    ),
+    "celebration": LocalResponseCategory(
+        triggers=(
+            "i finished",
+            "i did it",
+            "task complete",
+            "mission accomplished",
+            "i succeeded",
+        ),
+        replies=(
+            "Finished it, did you? Progress deserves a brief celebration.",
+            "Good work. Enjoy the win, then decide what's next.",
+            "That's worth recognizing. One more small victory for the desktop.",
+        ),
+        mood="excited",
+    ),
+    "hunger": LocalResponseCategory(
+        triggers=("im hungry", "i am hungry", "need food", "what should i eat"),
+        replies=(
+            "Something practical, filling, and not another excuse to delay lunch.",
+            "If you tell me your favorite food, I can remember it for later.",
+            "Drink some water, then choose the easiest satisfying option.",
+        ),
+        mood="curious",
+    ),
+    "creativity": LocalResponseCategory(
+        triggers=(
+            "give me an idea",
+            "brainstorm",
+            "be creative",
+            "inspire me",
+        ),
+        replies=(
+            "Try the smallest unusual version of the project: fewer features, stronger result.",
+            "What would this look like if it had to be finished in one afternoon?",
+            "List ten options without judging them. Judgment comes after quantity.",
+        ),
+        mood="think",
+    ),
+    "system_status": LocalResponseCategory(
+        triggers=(
+            "are you working",
+            "system status",
+            "check status",
+            "nlp status",
+        ),
+        replies=(
+            "Local systems are available. Open Memory for current NLP and context parameters.",
+            "Edgar is running locally; notes, checklists, search, and memory remain on this device.",
+        ),
+        mood="curious",
+    ),
 }
 
 # Assistant help copy. Keep command examples aligned with the parsers below.
@@ -241,13 +363,19 @@ HELP_RESPONSE = (
     "• Open a document with “open new document” (choose a file), then save or "
     "close the selected window's document with “save document” or “close file”.\n"
     "• Close the selected window or application with “close window” or "
-    "“close application”. Open Assistant > Files and windows for document actions "
+    "“close application”. You can also say “close <program name>”, "
+    "“end <script title>”, or “terminate <script/chat command>”. Open Assistant > Files and windows for document actions "
     "and the Current windows list.\n"
     "• Keep notes: “remember to stretch”, “show notes”, “remove note stretch”, "
     "or “remove stretch from notes”.\n"
     "• Keep a checklist: “add call the dentist to checklist”, “show checklist”, "
     "“edit checklist item call the dentist to call the vet”, "
     "“check off call the dentist”, or “remove call the dentist from checklist”.\n"
+    "• Remember favorites and facts: “my favorite food is pizza”, "
+    "“remember that I prefer the green mug”, or “what is my favorite food?”. "
+    "Open the Memory tab to view context and NLP parameters.\n"
+    "• Developer tools: enable Developer mode in Tools, then edit Memory JSON, "
+    "theme colors, and application settings. Menu navigation names remain locked.\n"
     "• Tell the time/date (“time”, “date”), set timers such as “set a timer "
     "for 5 minutes”, or create a reminder for a local date and time (up to "
     "24 hours for timers; reminders run while Edgar is open).\n"
@@ -256,6 +384,9 @@ HELP_RESPONSE = (
     "point, preen, present, read, run, sad, sing, shocked, sit, sleep, stretch, "
     "surprised, take off, think, tired, turn left/right, walk, or wave. Try "
     "“wave” or “walk across the screen”.\n"
+    "• Run saved scripts from the Scripts tab or chat with "
+    "“Edgar run <chat command>”, “run script <chat command>”, or "
+    "“run <script title>”. Scripts can request input through the Chat tab.\n"
     "• Chat offline: greetings, thanks, farewells, identity, how I am, jokes, "
     "encouragement, boredom, compliments, focus/planning, and weather (I am "
     "offline, not omniscient). Try “hello”, “thanks”, “goodbye”, “who are you?”, "
